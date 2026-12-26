@@ -21,6 +21,9 @@ View your app in AI Studio..: https://ai.studio/apps/5842f4f7-0298-4fb1-9cdb-032
 
 ### Property image uploads
 
+Select or drop up to 10 photos per batch. Photos upload one at a time, and you
+can retry a failed photo without re-uploading the rest.
+
 Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in
 `.env` for the local API, then restart `npm run dev`. Keep the API secret
 server-side.

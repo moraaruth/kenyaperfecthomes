@@ -50,6 +50,7 @@ export const EditPropertyPage: React.FC<EditPropertyPageProps> = ({
     ) as PropertyImage[]
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +61,7 @@ export const EditPropertyPage: React.FC<EditPropertyPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingPhotos) { setError('Wait for the photo batch to finish before saving.'); return; }
     if (!title || !description) { setError('Title and description are required.'); return; }
     if (uploadedImages.length === 0) { setError('At least one photo is required.'); return; }
 
@@ -226,14 +228,14 @@ export const EditPropertyPage: React.FC<EditPropertyPageProps> = ({
           {/* Images */}
           <div className="space-y-3 pt-4 border-t border-neutral-200">
             <label className={labelCls}>Property Photos</label>
-            <PropertyImageUploader images={uploadedImages} onChange={setUploadedImages} maxFiles={50} maxSizeMB={25} />
+            <PropertyImageUploader images={uploadedImages} onChange={setUploadedImages} onUploadingChange={setIsUploadingPhotos} maxFiles={50} maxSizeMB={25} />
           </div>
 
           {/* Actions */}
           <div className="flex items-center gap-3 pt-2">
-            <button type="submit" disabled={isSubmitting || saved} className="flex-1 bg-brand-800 hover:bg-brand-900 disabled:opacity-60 text-white font-bold py-4 px-6 rounded-xl transition-all shadow-md flex items-center justify-center gap-2">
+            <button type="submit" disabled={isSubmitting || isUploadingPhotos || saved} className="flex-1 bg-brand-800 hover:bg-brand-900 disabled:opacity-60 text-white font-bold py-4 px-6 rounded-xl transition-all shadow-md flex items-center justify-center gap-2">
               <Save className="w-4 h-4 text-amber-300" />
-              {isSubmitting ? 'Saving...' : saved ? 'Saved!' : 'Save Changes'}
+              {isSubmitting ? 'Saving...' : isUploadingPhotos ? 'Uploading Photos...' : saved ? 'Saved!' : 'Save Changes'}
             </button>
             <button type="button" onClick={onCancel} className="px-6 py-4 rounded-xl border border-neutral-300 text-neutral-700 font-semibold text-sm hover:bg-neutral-50 transition-colors">
               Cancel

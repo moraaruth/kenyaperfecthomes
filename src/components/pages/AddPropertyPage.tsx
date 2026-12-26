@@ -109,6 +109,7 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
   };
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
   const [createdProperty, setCreatedProperty] = useState<Property | null>(null);
 
   const toggleAmenity = (name: string) => {
@@ -121,6 +122,10 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingPhotos) {
+      alert('Wait for the photo batch to finish before publishing.');
+      return;
+    }
     if (!listingNames || !description) {
       alert('Please fill out listing name and description.');
       return;
@@ -496,6 +501,7 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
               <PropertyImageUploader
                 images={uploadedImages}
                 onChange={setUploadedImages}
+                onUploadingChange={setIsUploadingPhotos}
                 maxFiles={50}
                 maxSizeMB={25}
               />
@@ -507,11 +513,11 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
             {/* Submit Button (Screenshot #12: Purple button "Add Property") */}
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isUploadingPhotos}
               className="w-full bg-brand-800 hover:bg-brand-900 disabled:opacity-70 text-white font-bold py-4 px-6 rounded-xl transition-all shadow-md hover:shadow-lg active:scale-98 flex items-center justify-center gap-2"
             >
               <PlusCircle className="w-5 h-5 text-amber-300" />
-              <span>{isSubmitting ? 'Publishing Property...' : 'Add Property'}</span>
+              <span>{isSubmitting ? 'Publishing Property...' : isUploadingPhotos ? 'Uploading Photos...' : 'Add Property'}</span>
             </button>
           </form>
         )}
