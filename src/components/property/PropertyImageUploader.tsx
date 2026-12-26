@@ -114,7 +114,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || 'Server rejected image upload');
+        throw new Error(errJson.error || `Image upload failed (HTTP ${res.status}).`);
       }
 
       const uploadedMetadata: PropertyImage = await res.json();
@@ -134,11 +134,12 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
         if (completedPreviewUrl) revokeObjectUrl(completedPreviewUrl);
         setUploadQueue((prev) => prev.filter((i) => i.id !== completedId));
       }, 1200);
-    } catch (err: any) {
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'Upload failed. Check format or connection.';
       setUploadQueue((prev) =>
         prev.map((i) =>
           i.id === item.id
-            ? { ...i, status: 'failed', errorMessage: err.message || 'Upload failed. Check format or connection.' }
+            ? { ...i, status: 'failed', errorMessage }
             : i
         )
       );
@@ -348,17 +349,22 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
                 key={item.id}
                 className="flex items-center justify-between gap-3 bg-neutral-800 p-2.5 rounded-lg text-xs"
               >
-                <div className="flex items-center gap-2.5 truncate">
-                  {item.previewUrl ? (
-                    <img
-                      src={item.previewUrl}
-                      alt="preview"
-                      className="w-8 h-8 rounded object-cover shrink-0"
-                    />
-                  ) : (
-                    <ImageIcon className="w-6 h-6 text-neutral-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5 truncate">
+                    {item.previewUrl ? (
+                      <img
+                        src={item.previewUrl}
+                        alt="preview"
+                        className="w-8 h-8 rounded object-cover shrink-0"
+                      />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-neutral-400 shrink-0" />
+                    )}
+                    <span className="truncate text-neutral-200">{item.file?.name}</span>
+                  </div>
+                  {item.status === 'failed' && (
+                    <p role="alert" className="mt-1 text-rose-300">{item.errorMessage}</p>
                   )}
-                  <span className="truncate text-neutral-200">{item.file?.name}</span>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">

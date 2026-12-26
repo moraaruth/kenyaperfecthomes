@@ -579,10 +579,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         // Upload the original asset unchanged. Do not pass `format` or `quality` here:
         // upload `format` sets the stored file extension (so 'auto' is invalid), and
         // delivery optimisation (f_auto,q_auto) is applied at URL level in src/lib/cloudinary.ts.
-        const result: any = await new Promise((resolve, reject) => {
+        const result = await new Promise<import('cloudinary').UploadApiResponse>((resolve, reject) => {
           const stream = cloudinary.uploader.upload_stream(
             { folder: 'perfect_homes/properties', resource_type: 'image' },
-            (err, r) => err ? reject(err) : resolve(r)
+            (err, uploaded) => {
+              if (err) reject(err);
+              else if (!uploaded?.secure_url || !uploaded.public_id) reject(new Error('Missing Cloudinary asset metadata.'));
+              else resolve(uploaded);
+            }
           );
           stream.end(fileBuffer!);
         });
@@ -599,10 +603,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           sortOrder: 0,
           isCover: false,
         });
-      } catch {
-        return res.status(502).json({
-          error: 'Image upload to Cloudinary failed. Please try again.',
-        });
+      } catch (err) {
+        const upstreamStatus = typeof err === 'object' && err !== null && 'http_code' in err
+          && typeof err.http_code === 'number' ? err.http_code : undefined;
+        const code = typeof err === 'object' && err !== null && 'code' in err
+          && typeof err.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(err.code) ? err.code : undefined;
+        console.error('[Cloudinary upload] Failed', { upstreamStatus, code });
+
+        let error = 'Image upload to Cloudinary failed. Check the API server logs before retrying.';
+        if (upstreamStatus === 401) {
+          error = 'Cloudinary rejected the upload credentials. Check the server configuration.';
+        } else if (code?.includes('CERT') || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
+          error = 'The server could not verify Cloudinary’s TLS certificate. Ask your network administrator to check access to api.cloudinary.com.';
+        } else if (upstreamStatus && upstreamStatus >= 300 && upstreamStatus < 400) {
+          error = 'The Cloudinary upload request was redirected. Check whether your network allows access to api.cloudinary.com.';
+        }
+        return res.status(502).json({ error });
       }
     }
 

@@ -66,6 +66,23 @@ interface InquiryRecord {
   createdAt?: string;
 }
 
+function ListingThumbnail({ coverUrl, title }: { coverUrl: string; title: string }) {
+  const thumbnail = transformForThumbnail(coverUrl);
+  const [src, setSrc] = useState<string | null>(thumbnail);
+
+  return src ? (
+    <img
+      src={src}
+      alt={title}
+      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+      loading="lazy"
+      onError={() => setSrc(src === coverUrl ? null : coverUrl)}
+    />
+  ) : (
+    <div className="flex h-full items-center justify-center text-xs text-neutral-500">Photo unavailable</div>
+  );
+}
+
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   adminUser,
   properties,
@@ -429,7 +446,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {filteredProperties.map((property) => {
                 const coverUrl = getCoverImageUrl(property.images);
-                const thumbUrl = transformForThumbnail(coverUrl);
                 const propId = property._id || property.id || '';
 
                 return (
@@ -439,12 +455,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   >
                     {/* Image Thumbnail */}
                     <div className="relative h-44 bg-neutral-100 overflow-hidden group">
-                      <img
-                        src={thumbUrl}
-                        alt={property.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        loading="lazy"
-                      />
+                      <ListingThumbnail key={coverUrl} coverUrl={coverUrl} title={property.title} />
                       
                       {/* Price Badge */}
                       <span className="absolute top-3 left-3 bg-brand-950/90 text-white font-extrabold text-xs px-2.5 py-1 rounded-md shadow-xs backdrop-blur-xs">

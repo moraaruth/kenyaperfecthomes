@@ -19,10 +19,11 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
   onSelectProperty,
   onBookViewing,
 }) => {
-  const [imgError, setImgError] = useState(false);
-
+  const [failedCover, setFailedCover] = useState<{ url: string; originalFailed: boolean } | null>(null);
   const rawCover = getCoverImageUrl(property.images);
-  const primaryImage = transformForCard(rawCover);
+  const imageSrc = failedCover?.url === rawCover
+    ? (failedCover.originalFailed ? null : rawCover)
+    : transformForCard(rawCover);
 
   const whatsappUrl = generateWhatsAppLink(property.title);
 
@@ -30,12 +31,12 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
     <div className="group bg-white rounded-2xl border border-neutral-200/90 shadow-xs hover:shadow-xl transition-all duration-300 flex flex-col overflow-hidden text-left relative">
       {/* IMAGE CONTAINER WITH 4:3 RATIO */}
       <div className="relative aspect-[4/3] w-full bg-neutral-100 overflow-hidden cursor-pointer" onClick={() => onSelectProperty(property)}>
-        {!imgError ? (
+        {imageSrc ? (
           <img
-            src={primaryImage}
+            src={imageSrc}
             alt={property.title}
             referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
+            onError={() => setFailedCover({ url: rawCover, originalFailed: imageSrc === rawCover })}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           />
         ) : (
