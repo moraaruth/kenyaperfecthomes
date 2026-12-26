@@ -34,6 +34,10 @@ browser sends a JSON token request to `/api/upload`, then sends the image bytes
 directly to Blob. Failed photos can be retried independently. Add or save the
 property to persist the uploaded photo URLs and metadata in MongoDB.
 
+If an upload reports an expired or missing session (`401`), sign in again on
+the same site and retry. A permissions error (`403`) means the signed-in account
+needs the admin or agent role. Service outages (`503`) are not sign-in errors.
+
 Existing Cloudinary, local and legacy image URLs are unchanged. Keep the
 `CLOUDINARY_*` settings if legacy Cloudinary asset deletion is in use.
 Removing a Blob photo from a gallery removes its listing reference when saved,

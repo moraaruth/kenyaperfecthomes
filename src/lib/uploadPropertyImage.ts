@@ -1,4 +1,4 @@
-import { upload } from '@vercel/blob/client';
+import { put } from '@vercel/blob/client';
 import type { PropertyImage } from '../types';
 import { BLOB_IMAGE_ID_PREFIX, BLOB_IMAGE_TYPES, getPropertyImagePath, MAX_IMAGE_BYTES } from './propertyImageUpload';
 
@@ -59,6 +59,34 @@ async function rasterizeSvg(file: File): Promise<Blob> {
   }
 }
 
+async function requestUploadToken(pathname: string, multipart: boolean): Promise<string> {
+  const response = await fetch('/api/upload', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'blob.generate-client-token',
+      payload: { pathname, multipart },
+    }),
+  });
+  if (response.status === 401) throw new Error('Your session is missing or expired. Sign in again and retry.');
+  if (response.status === 403) throw new Error('Only admins and agents can upload property photos.');
+
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    if ((response.status < 500 || response.status === 503) &&
+      data && typeof data === 'object' && 'error' in data && typeof data.error === 'string' && data.error.trim()) {
+      throw new Error(data.error);
+    }
+    throw new Error(`Could not authorize the photo upload (HTTP ${response.status}). Try again later.`);
+  }
+  if (!data || typeof data !== 'object' || !('clientToken' in data) ||
+    typeof data.clientToken !== 'string' || !data.clientToken.startsWith('vercel_blob_client_')) {
+    throw new Error('The upload service returned an invalid authorization response. Try again later.');
+  }
+  return data.clientToken;
+}
+
 export async function uploadPropertyImage(
   file: File,
   id: string,
@@ -81,11 +109,14 @@ export async function uploadPropertyImage(
   }
   if (body.size > MAX_IMAGE_BYTES) throw new Error(`The converted photo exceeds ${MAX_SIZE_LABEL}. Try a smaller photo.`);
 
-  const blob = await upload(getPropertyImagePath(propertyId ?? 'new', id, format), body, {
+  const pathname = getPropertyImagePath(propertyId ?? 'new', id, format);
+  const multipart = body.size > 4_500_000;
+  const token = await requestUploadToken(pathname, multipart);
+  const blob = await put(pathname, body, {
     access: 'public',
     contentType: BLOB_IMAGE_TYPES[format],
-    handleUploadUrl: '/api/upload',
-    multipart: body.size > 4_500_000,
+    token,
+    multipart,
     onUploadProgress: ({ percentage }) => onProgress(percentage),
   });
 

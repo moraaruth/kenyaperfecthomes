@@ -125,10 +125,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
       updateImagesList([...imagesRef.current, { ...uploaded, sourceHash }]);
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Upload failed. Check the file format or your connection.';
-      const errorMessage = /retrieve the client token/i.test(message)
-        ? 'Could not authorize the upload. Check that you are signed in and retry.'
-        : message;
+      const errorMessage = err instanceof Error ? err.message : 'Upload failed. Check the file format or your connection.';
       setUploadQueue((prev) =>
         prev.map((i) =>
           i.id === item.id

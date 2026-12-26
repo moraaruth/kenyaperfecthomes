@@ -8,7 +8,7 @@ import { getPayloadFromClientToken } from '@vercel/blob/client';
 import mongoose from 'mongoose';
 import handler from '../api/[...route].js';
 import { MAX_IMAGE_BYTES, MAX_PROPERTY_IMAGES } from '../src/lib/propertyImageUpload.js';
-import { getImageFileError } from '../src/lib/uploadPropertyImage.js';
+import { getImageFileError, uploadPropertyImage } from '../src/lib/uploadPropertyImage.js';
 
 test('upload authorization and gallery writes enforce staff permissions and photo limits', async (t) => {
   const uid = '000000000000000000000001';
@@ -130,4 +130,62 @@ test('browser accepts large images and iPhone files without a MIME type, but rej
   assert.equal(getImageFileError(new File([bytes.subarray(0, 32)], 'IMG_0123.HEIC')), undefined);
   assert.match(getImageFileError(new File([bytes], 'too-large.png', { type: 'image/png' })) ?? '', /25MB/);
   assert.match(getImageFileError(new File(['text'], 'fake.jpg', { type: 'text/plain' })) ?? '', /not a supported/);
+});
+
+test('browser includes its session in token requests and distinguishes sign-in errors from service outages', async (t) => {
+  const id = '89a3816a-7e24-43ea-b24e-1fc056b4b424';
+  const file = new File([new Uint8Array(6_000_000)], 'large.jpg', { type: 'image/jpeg' });
+  let status = 401;
+  let error = 'Authentication required.';
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, '/api/upload');
+    assert.equal(init.credentials, 'same-origin');
+    assert.deepEqual(JSON.parse(String(init.body)), {
+      type: 'blob.generate-client-token',
+      payload: { pathname: `property-images/new/${id}.jpg`, multipart: true },
+    });
+    return Response.json({ error }, { status });
+  });
+  const upload = () => uploadPropertyImage(file, id, undefined, () => {});
+
+  await assert.rejects(upload, /Sign in again/);
+  status = 403;
+  await assert.rejects(upload, /Only admins and agents/);
+  status = 503;
+  error = 'Photo uploads are unavailable. Try again later.';
+  await assert.rejects(upload, { message: error });
+  assert.equal(fetchMock.mock.callCount(), 3);
+});
+
+test('browser sends photo bytes directly to Blob after receiving a scoped token', async (t) => {
+  const id = '89a3816a-7e24-43ea-b24e-1fc056b4b424';
+  const pathname = `property-images/new/${id}.jpg`;
+  const url = `https://test.public.blob.vercel-storage.com/${pathname}`;
+  const clientToken = 'vercel_blob_client_test_synthetic';
+  const file = new File(['photo'], 'small.jpg', { type: 'image/jpeg' });
+  const transfers: { destination: URL; method?: string; authorization: string | null; body: string }[] = [];
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit) => {
+    if (input === '/api/upload') {
+      assert.deepEqual(JSON.parse(String(init.body)).payload, { pathname, multipart: false });
+      return Response.json({ clientToken });
+    }
+    transfers.push({
+      destination: new URL(input),
+      method: init.method,
+      authorization: new Headers(init.headers).get('Authorization'),
+      body: await new Response(init.body).text(),
+    });
+    return Response.json({ pathname, url });
+  });
+
+  const photo = await uploadPropertyImage(file, id, undefined, () => {});
+  assert.equal(photo.secureUrl, url);
+  assert.equal(photo.publicId, `blob:${pathname}`);
+  assert.equal(fetchMock.mock.callCount(), 2);
+  assert.equal(transfers.length, 1);
+  assert.equal(transfers[0].destination.origin, 'https://vercel.com');
+  assert.equal(transfers[0].destination.searchParams.get('pathname'), pathname);
+  assert.equal(transfers[0].method, 'PUT');
+  assert.equal(transfers[0].authorization, `Bearer ${clientToken}`);
+  assert.equal(transfers[0].body, 'photo');
 });
