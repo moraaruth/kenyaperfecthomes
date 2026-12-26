@@ -2,6 +2,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { handleUpload } from '@vercel/blob/client';
+import { BLOB_IMAGE_ID_PREFIX, getPropertyImagesError, getPropertyImageUploadScope, MAX_IMAGE_BYTES } from '../src/lib/propertyImageUpload.js';
 const PASSWORDLESS_ADMIN_EMAILS = new Set(['mnjosiah@gmail.com', 'iammoraaruth@gmail.com']);
 const isPasswordlessAdminEmail = (email: string) => PASSWORDLESS_ADMIN_EMAILS.has(email.trim().toLowerCase());
 
@@ -13,7 +15,7 @@ function getImageAssetRefs(images: unknown[] = []): ImageAssetRef[] {
   for (const image of images) {
     if (!image || typeof image !== 'object') continue;
     const { publicId, resourceType } = image as { publicId?: unknown; resourceType?: unknown };
-    if (typeof publicId !== 'string' || !publicId) continue;
+    if (typeof publicId !== 'string' || !publicId || publicId.startsWith(BLOB_IMAGE_ID_PREFIX)) continue;
     const type = typeof resourceType === 'string' && resourceType ? resourceType : 'image';
     const key = `${type}:${publicId}`;
     if (seen.has(key)) continue;
@@ -391,6 +393,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!db) return res.status(503).json({ error: 'Database unavailable.' });
     const { title, description, propertyType, listingType, price } = req.body || {};
     if (!title || !description || !propertyType || !listingType || price === undefined) return res.status(400).json({ error: 'Missing required fields.' });
+    const imagesError = getPropertyImagesError(req.body?.images);
+    if (imagesError) return res.status(400).json({ error: imagesError });
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Date.now().toString().slice(-4);
     try {
       const created = await Property.create({ ...req.body, slug, price: Number(price) });
@@ -408,6 +412,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const session = await resolveSession(getToken(req));
     if (!session || (session.role !== 'admin' && session.role !== 'agent')) return res.status(401).json({ error: 'Authentication required.' });
     if (!db) return res.status(503).json({ error: 'Database unavailable.' });
+    const imagesError = getPropertyImagesError(req.body?.images);
+    if (imagesError) return res.status(400).json({ error: imagesError });
     const updated = await Property.findByIdAndUpdate(propMatch[1], req.body, { new: true });
     if (!updated) return res.status(404).json({ error: 'Property not found.' });
     return res.status(200).json(updated);
@@ -490,153 +496,45 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   // ── POST /api/upload ─────────────────────────────────────────────────────
   if (path === '/api/upload' && method === 'POST') {
+    if (!db) return res.status(503).json({ error: 'Database unavailable.' });
     const session = await resolveSession(getToken(req));
-    if (!session || (session.role !== 'admin' && session.role !== 'agent')) {
-      return res.status(401).json({ error: 'Authentication required.' });
+    if (!session) return res.status(401).json({ error: 'Authentication required.' });
+    if (session.role !== 'admin' && session.role !== 'agent') {
+      return res.status(403).json({ error: 'Property management access required.' });
     }
 
-    // Parse multipart/form-data using the Web Streams API available in Vercel Node runtime
-    const contentType = req.headers['content-type'] || '';
-    if (!contentType.includes('multipart/form-data')) {
-      return res.status(400).json({ error: 'Expected multipart/form-data.' });
+    const pathname: unknown = req.body?.payload?.pathname;
+    const target = getPropertyImageUploadScope(pathname);
+    if (req.body?.type !== 'blob.generate-client-token' || !target || typeof pathname !== 'string') {
+      return res.status(400).json({ error: 'Invalid photo upload token request.' });
     }
 
-    // Extract boundary
-    const boundaryMatch = contentType.match(/boundary=([^;]+)/);
-    if (!boundaryMatch) return res.status(400).json({ error: 'Missing multipart boundary.' });
-    const boundary = boundaryMatch[1].trim();
-
-    // Read raw body
-    const chunks: Buffer[] = [];
-    await new Promise<void>((resolve, reject) => {
-      (req as any).on('data', (c: Buffer) => chunks.push(c));
-      (req as any).on('end', resolve);
-      (req as any).on('error', reject);
-    });
-    const raw = Buffer.concat(chunks);
-
-    // Parse the single 'image' part
-    const sep = Buffer.from(`--${boundary}`);
-    const parts: Buffer[] = [];
-    let start = 0;
-    while (start < raw.length) {
-      const idx = raw.indexOf(sep, start);
-      if (idx === -1) break;
-      const end = raw.indexOf(sep, idx + sep.length);
-      parts.push(raw.slice(idx + sep.length, end === -1 ? raw.length : end));
-      start = idx + sep.length;
-    }
-
-    let fileBuffer: Buffer | null = null;
-    let originalFilename = 'upload.jpg';
-    let mimetype = 'image/jpeg';
-
-    for (const part of parts) {
-      const headerEnd = part.indexOf('\r\n\r\n');
-      if (headerEnd === -1) continue;
-      const headers = part.slice(0, headerEnd).toString();
-      if (!headers.includes('name="image"')) continue;
-      const nameMatch = headers.match(/filename="([^"]+)"/);
-      if (nameMatch) originalFilename = nameMatch[1];
-      const ctMatch = headers.match(/Content-Type:\s*([^\r\n]+)/);
-      if (ctMatch) mimetype = ctMatch[1].trim();
-      // Skip \r\n\r\n header separator and trailing \r\n
-      fileBuffer = part.slice(headerEnd + 4, part.length - 2);
-      break;
-    }
-
-    if (!fileBuffer || fileBuffer.length === 0) {
-      return res.status(400).json({ error: 'No image file found in request.' });
-    }
-
-    // SVG safety: reject SVGs containing script or active-content markers
-    const isSvg = mimetype === 'image/svg+xml' || originalFilename.toLowerCase().endsWith('.svg');
-    if (isSvg) {
-      const svgText = fileBuffer.toString('utf8').toLowerCase();
-      const dangerousPatterns = ['<script', 'javascript:', '<iframe', '<object', '<embed', 'onload=', 'onerror=', 'onclick='];
-      if (dangerousPatterns.some((p) => svgText.includes(p))) {
-        return res.status(400).json({ error: 'Security rejection: Uploaded SVG contains unsafe or executable scripts.' });
+    try {
+      // Listings have no owner field; match the existing admin/agent edit policy.
+      if (target.scope !== 'new' && !await Property.exists({ _id: target.scope })) {
+        return res.status(404).json({ error: 'Property not found.' });
       }
+
+      const result = await handleUpload({
+        body: {
+          type: 'blob.generate-client-token',
+          payload: { pathname, clientPayload: null, multipart: req.body.payload.multipart === true },
+        },
+        request: req,
+        onBeforeGenerateToken: async () => ({
+          allowedContentTypes: [target.contentType],
+          maximumSizeInBytes: MAX_IMAGE_BYTES,
+          validUntil: Date.now() + 30 * 60 * 1000,
+          addRandomSuffix: true,
+          allowOverwrite: false,
+        }),
+      });
+      // The property form saves the returned Blob metadata; no webhook mutates a listing.
+      return res.status(200).json(result);
+    } catch (err) {
+      console.error('[Blob upload] Could not authorize photo upload:', err instanceof Error ? err.message : 'Unknown error');
+      return res.status(503).json({ error: 'Photo uploads are unavailable. Try again later.' });
     }
-
-    // Try Cloudinary if credentials are set
-    const hasCloudinary = Boolean(
-      process.env.CLOUDINARY_CLOUD_NAME &&
-      process.env.CLOUDINARY_API_KEY &&
-      process.env.CLOUDINARY_API_SECRET
-    );
-
-    if (hasCloudinary) {
-      try {
-        const { v2: cloudinary } = await import('cloudinary');
-        cloudinary.config({
-          cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-          api_key: process.env.CLOUDINARY_API_KEY,
-          api_secret: process.env.CLOUDINARY_API_SECRET,
-          secure: true,
-        });
-
-        // Upload the original asset unchanged. Do not pass `format` or `quality` here:
-        // upload `format` sets the stored file extension (so 'auto' is invalid), and
-        // delivery optimisation (f_auto,q_auto) is applied at URL level in src/lib/cloudinary.ts.
-        const result = await new Promise<import('cloudinary').UploadApiResponse>((resolve, reject) => {
-          const stream = cloudinary.uploader.upload_stream(
-            { folder: 'perfect_homes/properties', resource_type: 'image' },
-            (err, uploaded) => {
-              if (err) reject(err);
-              else if (!uploaded?.secure_url || !uploaded.public_id) reject(new Error('Missing Cloudinary asset metadata.'));
-              else resolve(uploaded);
-            }
-          );
-          stream.end(fileBuffer!);
-        });
-
-        return res.status(201).json({
-          publicId: result.public_id,
-          secureUrl: result.secure_url,
-          format: result.format || 'jpg',
-          resourceType: result.resource_type || 'image',
-          width: result.width,
-          height: result.height,
-          bytes: result.bytes,
-          originalFilename,
-          sortOrder: 0,
-          isCover: false,
-        });
-      } catch (err) {
-        const upstreamStatus = typeof err === 'object' && err !== null && 'http_code' in err
-          && typeof err.http_code === 'number' ? err.http_code : undefined;
-        const code = typeof err === 'object' && err !== null && 'code' in err
-          && typeof err.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(err.code) ? err.code : undefined;
-        console.error('[Cloudinary upload] Failed', { upstreamStatus, code });
-
-        let error = 'Image upload to Cloudinary failed. Check the API server logs before retrying.';
-        if (upstreamStatus === 401) {
-          error = 'Cloudinary rejected the upload credentials. Check the server configuration.';
-        } else if (code?.includes('CERT') || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE') {
-          error = 'The server could not verify Cloudinary’s TLS certificate. Ask your network administrator to check access to api.cloudinary.com.';
-        } else if (upstreamStatus && upstreamStatus >= 300 && upstreamStatus < 400) {
-          error = 'The Cloudinary upload request was redirected. Check whether your network allows access to api.cloudinary.com.';
-        }
-        return res.status(502).json({ error });
-      }
-    }
-
-    // Fallback (Cloudinary not configured): base64 data URL so local development still works
-    const base64 = fileBuffer.toString('base64');
-    const safeType = mimetype !== 'application/octet-stream' ? mimetype : 'image/jpeg';
-    return res.status(201).json({
-      publicId: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      secureUrl: `data:${safeType};base64,${base64}`,
-      format: originalFilename.split('.').pop() || 'jpg',
-      resourceType: 'image',
-      width: 1920,
-      height: 1080,
-      bytes: fileBuffer.length,
-      originalFilename,
-      sortOrder: 0,
-      isCover: false,
-    });
   }
 
   // ── DELETE /api/images/:publicId ─────────────────────────────────────────
@@ -647,6 +545,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
     const publicId = decodeURIComponent(imgMatch[1]);
+    if (publicId.startsWith(BLOB_IMAGE_ID_PREFIX)) {
+      return res.status(400).json({ error: 'Remove Blob photos by saving the property gallery.' });
+    }
     const hasCloudinary = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
     if (hasCloudinary) {
       try {

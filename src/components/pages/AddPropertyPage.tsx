@@ -60,7 +60,6 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
   const [sellerEmail, setSellerEmail] = useState(adminUser?.email || '');
   const [sellerPhone, setSellerPhone] = useState('+254701029158');
 
-  // Cloudinary Property Images State
   const [uploadedImages, setUploadedImages] = useState<PropertyImage[]>([
     {
       publicId: 'initial_nairobi_cover',
@@ -217,7 +216,7 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
             </div>
             <h2 className="text-2xl font-bold text-neutral-900">Property Successfully Listed!</h2>
             <p className="text-sm text-neutral-600 max-w-md mx-auto leading-relaxed">
-              "{createdProperty.title}" is now published and stored with {uploadedImages.length} optimized Cloudinary images.
+              "{createdProperty.title}" is now published with {uploadedImages.length} property photos.
             </p>
             <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-3">
               <button
@@ -486,14 +485,13 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
               </div>
             </div>
 
-            {/* CLOUDINARY PROPERTY IMAGE UPLOADER */}
             <div className="space-y-4 pt-4 border-t border-neutral-200">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-neutral-900">
-                  Cloudinary Property Photos
+                  Property Photos
                 </label>
                 <p className="text-xs text-neutral-500 mt-0.5">
-                  Upload directly from iPhone/Android cameras, photo library, or drag & drop files. Automatic HEIC/HEIF conversion and delivery optimization.
+                  Upload directly from iPhone/Android cameras, photo library, or drag & drop files. HEIC/HEIF photos are converted automatically.
                 </p>
               </div>
 
@@ -502,8 +500,6 @@ export const AddPropertyPage: React.FC<AddPropertyPageProps> = ({
                 images={uploadedImages}
                 onChange={setUploadedImages}
                 onUploadingChange={setIsUploadingPhotos}
-                maxFiles={50}
-                maxSizeMB={25}
               />
 
               {/* Quick Append Verified Shortcuts */}

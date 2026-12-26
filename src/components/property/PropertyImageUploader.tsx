@@ -1,5 +1,7 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { PropertyImage } from '../../types';
+import { BLOB_IMAGE_ID_PREFIX, MAX_IMAGE_BYTES, MAX_PROPERTY_IMAGES } from '../../lib/propertyImageUpload';
+import { getImageFileError, uploadPropertyImage } from '../../lib/uploadPropertyImage';
 import {
   Upload,
   Camera,
@@ -46,6 +48,7 @@ interface UploadItem {
   file: File;
   previewUrl: string;
   status: 'pending' | 'uploading' | 'done' | 'failed';
+  progress?: number;
   errorMessage?: string;
 }
 
@@ -53,18 +56,17 @@ interface PropertyImageUploaderProps {
   images: PropertyImage[];
   onChange: (images: PropertyImage[]) => void;
   onUploadingChange: (uploading: boolean) => void;
-  maxFiles?: number;
-  maxSizeMB?: number;
+  propertyId?: string;
 }
 
 export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
   images,
   onChange,
   onUploadingChange,
-  maxFiles = 50,
-  maxSizeMB = 25,
+  propertyId,
 }) => {
   const [uploadQueue, setUploadQueue] = useState<UploadItem[]>([]);
+  const [uploadedCount, setUploadedCount] = useState(0);
   const batchActive = useRef(false);
   const [isDragOver, setIsDragOver] = useState(false);
   // Image srcs that failed to load; those slots render the fallback via state, not DOM mutation
@@ -75,6 +77,14 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
   imagesRef.current = images;
   // Track object URLs we created so we can revoke them on cleanup
   const objectUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
 
   const revokeObjectUrl = useCallback((url: string) => {
     if (url.startsWith('blob:') && objectUrlsRef.current.has(url)) {
@@ -92,25 +102,19 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
   const uploadSingleFile = async (item: UploadItem) => {
     setUploadQueue((prev) =>
-      prev.map((i) => i.id === item.id ? { ...i, status: 'uploading', errorMessage: undefined } : i)
+      prev.map((i) => i.id === item.id ? { ...i, status: 'uploading', progress: 0, errorMessage: undefined } : i)
     );
 
-    const formData = new FormData();
-    formData.append('image', item.file);
-
     try {
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || `Image upload failed (HTTP ${res.status}).`);
+      const digest = await crypto.subtle.digest('SHA-256', await item.file.arrayBuffer());
+      const sourceHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      if (imagesRef.current.some((img) => img.sourceHash === sourceHash)) {
+        throw new Error('This photo is already in the gallery.');
       }
 
-      const uploadedMetadata: PropertyImage = await res.json();
+      const uploaded = await uploadPropertyImage(item.file, item.id, propertyId, (progress) => {
+        setUploadQueue((prev) => prev.map((i) => i.id === item.id ? { ...i, progress } : i));
+      });
 
       setUploadQueue((prev) =>
         prev.map((i) =>
@@ -118,7 +122,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
         )
       );
 
-      updateImagesList([...imagesRef.current, uploadedMetadata]);
+      updateImagesList([...imagesRef.current, { ...uploaded, sourceHash }]);
       return true;
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Upload failed. Check format or connection.';
@@ -135,6 +139,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
   const uploadBatch = async (items: UploadItem[]) => {
     batchActive.current = true;
+    setUploadedCount(0);
     onUploadingChange(true);
     const completedIds = new Set<string>();
     try {
@@ -144,6 +149,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     } finally {
       batchActive.current = false;
       onUploadingChange(false);
+      setUploadedCount(completedIds.size);
       setUploadQueue((prev) => prev.filter((item) => !completedIds.has(item.id)));
       for (const item of items) {
         if (completedIds.has(item.id)) revokeObjectUrl(item.previewUrl);
@@ -158,10 +164,10 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
       return;
     }
 
-    const remaining = Math.max(0, maxFiles - imagesRef.current.length);
+    const remaining = Math.max(0, MAX_PROPERTY_IMAGES - imagesRef.current.length);
     if (fileList.length > remaining || fileList.length > MAX_FILES_PER_BATCH) {
       const limit = Math.min(remaining, MAX_FILES_PER_BATCH);
-      alert(limit > 0 ? `Select up to ${limit} photos at a time.` : `Maximum ${maxFiles} photos allowed.`);
+      alert(limit > 0 ? `Select up to ${limit} photos at a time.` : `Maximum ${MAX_PROPERTY_IMAGES} photos allowed.`);
       return;
     }
 
@@ -169,17 +175,15 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     const newItems: UploadItem[] = [];
 
     for (const file of files) {
-      if (file.size > maxSizeMB * 1024 * 1024) {
-        alert(`"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Max is ${maxSizeMB}MB.`);
+      const error = getImageFileError(file);
+      if (error) {
+        alert(error);
         continue;
       }
-      let previewUrl = '';
-      try {
-        previewUrl = URL.createObjectURL(file);
-        objectUrlsRef.current.add(previewUrl);
-      } catch { previewUrl = ''; }
+      const previewUrl = URL.createObjectURL(file);
+      objectUrlsRef.current.add(previewUrl);
       newItems.push({
-        id: `upload_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: crypto.randomUUID(),
         file,
         previewUrl,
         status: 'pending',
@@ -193,8 +197,8 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
   const retryUpload = (item: UploadItem) => {
     if (batchActive.current) return;
-    if (imagesRef.current.length >= maxFiles) {
-      alert(`Maximum ${maxFiles} photos allowed.`);
+    if (imagesRef.current.length >= MAX_PROPERTY_IMAGES) {
+      alert(`Maximum ${MAX_PROPERTY_IMAGES} photos allowed.`);
       return;
     }
     void uploadBatch([item]);
@@ -210,7 +214,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     updateImagesList(remaining);
 
     // Call server to destroy Cloudinary asset asynchronously
-    if (target.publicId && !target.publicId.startsWith('default_') && !target.publicId.startsWith('sample_')) {
+    if (target.publicId && ![BLOB_IMAGE_ID_PREFIX, 'default_', 'sample_'].some((prefix) => target.publicId.startsWith(prefix))) {
       try {
         const headers: Record<string, string> = {};
 
@@ -322,12 +326,19 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
               JPG / PNG / WEBP
             </span>
             <span className="bg-white px-2.5 py-1 rounded-md border border-neutral-200">
-              Up to 25MB per photo
+              Up to {MAX_IMAGE_BYTES / 1024 / 1024}MB per photo
             </span>
             <span className="bg-white px-2.5 py-1 rounded-md border border-neutral-200">
               Up to {MAX_FILES_PER_BATCH} photos per batch
             </span>
           </div>
+
+          {uploadedCount > 0 && (
+            <p role="status" className="flex items-center gap-1 text-xs font-semibold text-emerald-700">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {uploadedCount} {uploadedCount === 1 ? 'photo' : 'photos'} uploaded. Save the property to keep the changes.
+            </p>
+          )}
 
           <button
             type="button"
@@ -378,7 +389,9 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
                 <div className="flex items-center gap-2 shrink-0">
                   {item.status === 'uploading' && (
-                    <span className="text-amber-300 text-[11px] font-semibold">Uploading...</span>
+                    <span role="progressbar" aria-label={`Uploading ${item.file.name}`} aria-valuenow={Math.round(item.progress ?? 0)} className="text-amber-300 text-[11px] font-semibold">
+                      Uploading {Math.round(item.progress ?? 0)}%
+                    </span>
                   )}
                   {item.status === 'done' && (
                     <span className="text-emerald-400 text-[11px] font-semibold flex items-center gap-1">

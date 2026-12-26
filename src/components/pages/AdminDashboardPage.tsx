@@ -359,7 +359,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 <div>
                   <h3 id="delete-listing-title" className="font-bold text-neutral-900">Delete this listing?</h3>
                   <p className="text-xs text-neutral-600 mt-1">
-                    "{pendingDelete.title}" and its photos will be permanently removed from the marketplace and Cloudinary. This cannot be undone.
+                    "{pendingDelete.title}" and its photos will be permanently removed from the marketplace. This cannot be undone.
                   </p>
                 </div>
               </div>
@@ -475,7 +475,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         <Star className={`w-3.5 h-3.5 ${property.featured ? 'fill-current' : ''}`} />
                       </button>
 
-                      {/* Cloudinary Photo Count */}
                       <span className="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] font-semibold px-2 py-0.5 rounded backdrop-blur-xs flex items-center gap-1">
                         <CloudUpload className="w-3 h-3 text-amber-300" />
                         {property.images?.length || 1} photos

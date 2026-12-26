@@ -10,6 +10,7 @@ export interface PropertyImage {
   height?: number;
   bytes?: number;
   originalFilename?: string;
+  sourceHash?: string;
   sortOrder: number;
   isCover: boolean;
 }

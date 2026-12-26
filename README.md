@@ -21,17 +21,23 @@ View your app in AI Studio..: https://ai.studio/apps/5842f4f7-0298-4fb1-9cdb-032
 
 ### Property image uploads
 
-Select or drop up to 10 photos per batch. Photos upload one at a time, and you
-can retry a failed photo without re-uploading the rest.
+Connect a **public** Vercel Blob store to the project with its read-write token
+enabled for Production and any Preview/Development environments that need
+uploads. Keep `BLOB_READ_WRITE_TOKEN` server-side; for `npm run dev`, put it in
+`.env` and restart the API. Use Node.js 22 or newer. Vercel installs dependencies
+with `npm ci` using `package-lock.json`.
 
-Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in
-`.env` for the local API, then restart `npm run dev`. Keep the API secret
-server-side.
+Active admins and agents can select up to 10 photos per batch, 50 per listing,
+and 25 MB per photo. JPEG, PNG, WebP, GIF, AVIF and BMP upload as-is; HEIC/HEIF
+is converted to JPEG and SVG to PNG in the browser for public delivery. The
+browser sends a JSON token request to `/api/upload`, then sends the image bytes
+directly to Blob. Failed photos can be retried independently. Add or save the
+property to persist the uploaded photo URLs and metadata in MongoDB.
 
-If uploads return HTTP 502, check the API terminal for `[Cloudinary upload]`.
-On a managed network, ask your network administrator to allow HTTPS to
-`api.cloudinary.com` (uploads) and `res.cloudinary.com` (image delivery) and
-confirm that Node trusts the network's approved certificate authority if TLS
-inspection is used. Do not disable TLS verification. If a photo's original URL
-still returns 404 on an allowed connection, check that the asset exists in
-Cloudinary or replace it in Edit Property.
+Existing Cloudinary, local and legacy image URLs are unchanged. Keep the
+`CLOUDINARY_*` settings if legacy Cloudinary asset deletion is in use.
+Removing a Blob photo from a gallery removes its listing reference when saved,
+not the underlying file. Unpublished or unreferenced Blob files can be
+reviewed in the Blob dashboard; confirm they are not referenced before deletion.
+If authorization fails, check the API logs for `[Blob upload]` and verify
+the store connection and token in the relevant environment.
