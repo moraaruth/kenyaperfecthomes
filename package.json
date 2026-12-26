@@ -17,7 +17,6 @@
     "@tailwindcss/vite": "^4.3.3",
     "@types/cookie-parser": "^1.4.10",
     "@types/multer": "^2.3.0",
-    "@vercel/blob": "^3.0.1",
     "@vitejs/plugin-react": "^6.1.1",
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.11.0",

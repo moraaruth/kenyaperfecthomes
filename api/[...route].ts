@@ -2,8 +2,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { handleUpload } from '@vercel/blob/client';
-import { BLOB_IMAGE_ID_PREFIX, getPropertyImagesError, getPropertyImageUploadScope, MAX_IMAGE_BYTES } from '../src/lib/propertyImageUpload.js';
+import { getPropertyImagesError } from '../src/lib/propertyImageUpload.js';
+
 const PASSWORDLESS_ADMIN_EMAILS = new Set(['mnjosiah@gmail.com', 'iammoraaruth@gmail.com']);
 const isPasswordlessAdminEmail = (email: string) => PASSWORDLESS_ADMIN_EMAILS.has(email.trim().toLowerCase());
 
@@ -15,7 +15,7 @@ function getImageAssetRefs(images: unknown[] = []): ImageAssetRef[] {
   for (const image of images) {
     if (!image || typeof image !== 'object') continue;
     const { publicId, resourceType } = image as { publicId?: unknown; resourceType?: unknown };
-    if (typeof publicId !== 'string' || !publicId || publicId.startsWith(BLOB_IMAGE_ID_PREFIX)) continue;
+    if (typeof publicId !== 'string' || !publicId) continue;
     const type = typeof resourceType === 'string' && resourceType ? resourceType : 'image';
     const key = `${type}:${publicId}`;
     if (seen.has(key)) continue;
@@ -140,7 +140,6 @@ const Inquiry = (mongoose.models.Inquiry as mongoose.Model<any>) ||
 
 const normalizeEmail = (e: string) => (e || '').trim().toLowerCase();
 
-// Failed-login brake. Per serverless instance, so it slows brute force but is not a global limit.
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const loginFailures = new Map<string, { count: number; resetAt: number }>();
@@ -171,7 +170,6 @@ const SESSION_COOKIE = 'ph_admin_session';
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 
 let _secret: string | undefined;
-// Derived from MONGODB_URI so every Vercel instance signs and verifies with the same key.
 const secret = (): string => {
   if (process.env.MONGODB_URI) {
     return crypto.createHash('sha256').update(`ph-admin-session:${process.env.MONGODB_URI}`).digest('hex');
@@ -246,16 +244,28 @@ function sanitizeUser(u: any) {
   return { id: String(u._id), name: u.name, email: u.email, role: u.role, status: u.status, lastLogin: u.lastLogin ?? null, createdAt: u.createdAt ?? null };
 }
 
-// ─── Main handler ─────────────────────────────────────────────────────────────
+// ─── Cloudinary helpers ───────────────────────────────────────────────────────
 
-// Removes Cloudinary assets for a listing; returns the publicIds that could not be removed.
+async function getCloudinary() {
+  const { v2: cloudinary } = await import('cloudinary');
+  cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+    secure: true,
+  });
+  return cloudinary;
+}
+
 async function destroyCloudinaryAssets(refs: ImageAssetRef[]): Promise<string[]> {
+  if (!refs.length) return [];
   const hasCloudinary = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
   if (!hasCloudinary) return [];
-  const { v2: cloudinary } = await import('cloudinary');
-  cloudinary.config({ cloud_name: process.env.CLOUDINARY_CLOUD_NAME, api_key: process.env.CLOUDINARY_API_KEY, api_secret: process.env.CLOUDINARY_API_SECRET, secure: true });
+  const cloudinary = await getCloudinary();
   return destroyImageAssets(refs, (ref) => cloudinary.uploader.destroy(ref.publicId, { resource_type: ref.resourceType }));
 }
+
+// ─── Main handler ─────────────────────────────────────────────────────────────
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Content-Type', 'application/json');
@@ -263,7 +273,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const url = req.url || '/';
   const path = url.split('?')[0].replace(/\/$/, '') || '/';
   const method = req.method?.toUpperCase() || 'GET';
-  const isPhotoUpload = path === '/api/upload' && method === 'POST';
 
   try {
     await connectDB();
@@ -306,7 +315,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!email) return res.status(400).json({ error: 'Email address is required.' });
     const normalized = normalizeEmail(email);
 
-    // Only the two authorized emails can log in
     if (!isPasswordlessAdminEmail(normalized)) {
       return res.status(401).json({ error: 'Incorrect email or password.' });
     }
@@ -316,7 +324,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(429).json({ error: 'Too many failed attempts. Please wait 15 minutes and try again.' });
     }
 
-    // Every allowlisted admin must have a DB account and a matching password. No passwordless sessions.
     if (!db) return res.status(503).json({ error: 'Account service is temporarily unavailable.' });
     if (typeof password !== 'string' || !password) return res.status(400).json({ error: 'Password is required.' });
 
@@ -438,7 +445,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const property = await Property.findById(id).lean();
       if (!property) return res.status(404).json({ error: 'Property not found.' });
 
-      // Assets go first: if any removal fails, the listing is kept so the admin can retry.
       const failed = await destroyCloudinaryAssets(getImageAssetRefs(property.images as unknown[]));
       if (failed.length > 0) {
         console.error(`[Delete] Cloudinary failed to remove ${failed.length} asset(s) for property ${id}:`, failed);
@@ -499,57 +505,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ success: true, message: 'If an account exists, a reset request has been recorded.' });
   }
 
-  // ── POST /api/upload ─────────────────────────────────────────────────────
-  if (isPhotoUpload) {
-    if (!db) {
-      console.error('[Blob upload] MongoDB unavailable:', process.env.MONGODB_URI ? 'No active connection' : 'MONGODB_URI is not configured');
-      return res.status(503).json({ error: 'Database unavailable.' });
-    }
+  // ── POST /api/upload — Cloudinary signed upload token ────────────────────
+  // Returns a short-lived signature so the browser can upload directly to
+  // Cloudinary. Image bytes never pass through this Vercel function.
+  if (path === '/api/upload' && method === 'POST') {
     const session = await resolveSession(getToken(req));
     if (!session) return res.status(401).json({ error: 'Authentication required.' });
     if (session.role !== 'admin' && session.role !== 'agent') {
       return res.status(403).json({ error: 'Property management access required.' });
     }
 
-    const pathname: unknown = req.body?.payload?.pathname;
-    const target = getPropertyImageUploadScope(pathname);
-    if (req.body?.type !== 'blob.generate-client-token' || !target || typeof pathname !== 'string') {
-      return res.status(400).json({ error: 'Invalid photo upload token request.' });
-    }
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+    const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+    const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
 
-    try {
-      // Listings have no owner field; match the existing admin/agent edit policy.
-      if (target.scope !== 'new' && !await Property.exists({ _id: target.scope })) {
-        return res.status(404).json({ error: 'Property not found.' });
-      }
-
-      const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-      if (!token) {
-        console.error('[Blob upload] BLOB_READ_WRITE_TOKEN is not configured.');
-        return res.status(503).json({ error: 'Photo uploads are unavailable. Try again later.' });
-      }
-
-      const result = await handleUpload({
-        token,
-        body: {
-          type: 'blob.generate-client-token',
-          payload: { pathname, clientPayload: null, multipart: req.body.payload.multipart === true },
-        },
-        request: req,
-        onBeforeGenerateToken: async () => ({
-          allowedContentTypes: [target.contentType],
-          maximumSizeInBytes: MAX_IMAGE_BYTES,
-          validUntil: Date.now() + 30 * 60 * 1000,
-          addRandomSuffix: true,
-          allowOverwrite: false,
-        }),
-      });
-      // The property form saves the returned Blob metadata; no webhook mutates a listing.
-      return res.status(200).json(result);
-    } catch (err) {
-      console.error('[Blob upload] Could not authorize photo upload:', err instanceof Error ? err.message : 'Unknown error');
+    if (!cloudName || !apiKey || !apiSecret) {
+      console.error('[Cloudinary upload] Missing Cloudinary environment variables.');
       return res.status(503).json({ error: 'Photo uploads are unavailable. Try again later.' });
     }
+
+    const rawFolder: unknown = req.body?.folder;
+    const folder = typeof rawFolder === 'string' && /^property-images\/(new|[a-f0-9]{24})$/.test(rawFolder)
+      ? rawFolder
+      : 'property-images/new';
+
+    const timestamp = Math.floor(Date.now() / 1000);
+    const paramsToSign = `folder=${folder}&timestamp=${timestamp}`;
+    const signature = crypto
+      .createHash('sha1')
+      .update(paramsToSign + apiSecret)
+      .digest('hex');
+
+    return res.status(200).json({ signature, timestamp, cloudName, apiKey, folder });
   }
 
   // ── DELETE /api/images/:publicId ─────────────────────────────────────────
@@ -560,14 +547,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
     const publicId = decodeURIComponent(imgMatch[1]);
-    if (publicId.startsWith(BLOB_IMAGE_ID_PREFIX)) {
-      return res.status(400).json({ error: 'Remove Blob photos by saving the property gallery.' });
-    }
     const hasCloudinary = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
     if (hasCloudinary) {
       try {
-        const { v2: cloudinary } = await import('cloudinary');
-        cloudinary.config({ cloud_name: process.env.CLOUDINARY_CLOUD_NAME, api_key: process.env.CLOUDINARY_API_KEY, api_secret: process.env.CLOUDINARY_API_SECRET, secure: true });
+        const cloudinary = await getCloudinary();
         await cloudinary.uploader.destroy(publicId);
       } catch {
         // Cloudinary delete is best-effort

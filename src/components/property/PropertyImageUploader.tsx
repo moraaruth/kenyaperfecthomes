@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { PropertyImage } from '../../types';
-import { BLOB_IMAGE_ID_PREFIX, MAX_IMAGE_BYTES, MAX_PROPERTY_IMAGES } from '../../lib/propertyImageUpload';
+import { MAX_IMAGE_BYTES, MAX_PROPERTY_IMAGES, MAX_FILES_PER_BATCH } from '../../lib/propertyImageUpload';
 import { getImageFileError, uploadPropertyImage } from '../../lib/uploadPropertyImage';
 import {
   Upload,
@@ -25,7 +25,6 @@ import {
  *  4. A bare filename or relative path           → treat as broken, return fallback
  */
 const FALLBACK_IMAGE_SRC = '/images/property_westlands_apartment_1794311302942.jpg';
-const MAX_FILES_PER_BATCH = 10;
 
 function resolveImageSrc(secureUrl: string | undefined): string {
   const FALLBACK = FALLBACK_IMAGE_SRC;
@@ -214,7 +213,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     updateImagesList(remaining);
 
     // Call server to destroy Cloudinary asset asynchronously
-    if (target.publicId && ![BLOB_IMAGE_ID_PREFIX, 'default_', 'sample_'].some((prefix) => target.publicId.startsWith(prefix))) {
+    if (target.publicId && !['default_', 'sample_'].some((prefix) => target.publicId.startsWith(prefix))) {
       try {
         const headers: Record<string, string> = {};
 
