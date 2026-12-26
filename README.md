@@ -39,5 +39,15 @@ Existing Cloudinary, local and legacy image URLs are unchanged. Keep the
 Removing a Blob photo from a gallery removes its listing reference when saved,
 not the underlying file. Unpublished or unreferenced Blob files can be
 reviewed in the Blob dashboard; confirm they are not referenced before deletion.
-If authorization fails, check the API logs for `[Blob upload]` and verify
-the store connection and token in the relevant environment.
+For a `503` from `/api/upload`, check the response body and the Vercel function
+logs for that Request ID:
+
+- `Photo uploads are unavailable. Try again later.`: check `[Blob upload]`.
+  If the token is missing, connect the public Blob store to the project with
+  `BLOB_READ_WRITE_TOKEN` enabled for Production, then redeploy. A local
+  `.env` file does not configure Vercel Production.
+- `Database unavailable.`: check `[Blob upload]` and `[MongoDB]`. Verify
+  Production has `MONGODB_URI` and that the deployment can reach MongoDB.
+
+After redeploying, sign in as an admin or agent and verify that a photo larger
+than 4.5 MB uploads and still appears after saving and reloading the listing.

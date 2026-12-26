@@ -260,15 +260,17 @@ async function destroyCloudinaryAssets(refs: ImageAssetRef[]): Promise<string[]>
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Content-Type', 'application/json');
 
-  try {
-    await connectDB();
-  } catch {
-    // Error already logged in connectDB; routes below return 503 when DB is unavailable
-  }
-
   const url = req.url || '/';
   const path = url.split('?')[0].replace(/\/$/, '') || '/';
   const method = req.method?.toUpperCase() || 'GET';
+  const isPhotoUpload = path === '/api/upload' && method === 'POST';
+
+  try {
+    await connectDB();
+  } catch (err) {
+    console.error('[MongoDB] Connection failed:', err instanceof Error ? err.name : 'Unknown error');
+  }
+
   const db = mongoose.connection.readyState === 1;
 
   // ── POST /api/auth/register ──────────────────────────────────────────────
@@ -498,8 +500,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   // ── POST /api/upload ─────────────────────────────────────────────────────
-  if (path === '/api/upload' && method === 'POST') {
-    if (!db) return res.status(503).json({ error: 'Database unavailable.' });
+  if (isPhotoUpload) {
+    if (!db) {
+      console.error('[Blob upload] MongoDB unavailable:', process.env.MONGODB_URI ? 'No active connection' : 'MONGODB_URI is not configured');
+      return res.status(503).json({ error: 'Database unavailable.' });
+    }
     const session = await resolveSession(getToken(req));
     if (!session) return res.status(401).json({ error: 'Authentication required.' });
     if (session.role !== 'admin' && session.role !== 'agent') {
@@ -518,7 +523,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(404).json({ error: 'Property not found.' });
       }
 
+      const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+      if (!token) {
+        console.error('[Blob upload] BLOB_READ_WRITE_TOKEN is not configured.');
+        return res.status(503).json({ error: 'Photo uploads are unavailable. Try again later.' });
+      }
+
       const result = await handleUpload({
+        token,
         body: {
           type: 'blob.generate-client-token',
           payload: { pathname, clientPayload: null, multipart: req.body.payload.multipart === true },

@@ -75,6 +75,23 @@ test('upload authorization and gallery writes enforce staff permissions and phot
   assert.equal((await authorize()).statusCode, 404);
   assert.equal((await authorize(`property-images/new/${asset}.png`)).statusCode, 200);
   exists = true;
+
+  const logError = t.mock.method(console, 'error', () => {});
+  process.env.BLOB_READ_WRITE_TOKEN = ' ';
+  assert.deepEqual(await authorize(), {
+    statusCode: 503, data: { error: 'Photo uploads are unavailable. Try again later.' },
+  });
+  assert.deepEqual(logError.mock.calls[0].arguments, ['[Blob upload] BLOB_READ_WRITE_TOKEN is not configured.']);
+  process.env.BLOB_READ_WRITE_TOKEN = readWriteToken;
+
+  delete process.env.MONGODB_URI;
+  Reflect.set(mongoose.connection, 'readyState', 0);
+  assert.deepEqual(await authorize(), { statusCode: 503, data: { error: 'Database unavailable.' } });
+  assert.deepEqual(logError.mock.calls[1].arguments, ['[Blob upload] MongoDB unavailable:', 'MONGODB_URI is not configured']);
+  process.env.MONGODB_URI = uri;
+  Reflect.set(mongoose.connection, 'readyState', 1);
+  logError.mock.restore();
+
   const authorized = await authorize();
   assert.equal(authorized.statusCode, 200);
   assert.ok(authorized.data && typeof authorized.data === 'object' && 'clientToken' in authorized.data);
