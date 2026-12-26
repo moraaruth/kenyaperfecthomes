@@ -11,6 +11,7 @@ const SOURCE_TYPE_ALIASES: Readonly<Record<string, string>> = {
   'image/apng': 'png',
   'image/x-ms-bmp': 'bmp',
   'image/pjpeg': 'jpg',
+  'image/jpg': 'jpg',
 };
 
 const MAX_SIZE_LABEL = `${MAX_IMAGE_BYTES / 1024 / 1024}MB`;

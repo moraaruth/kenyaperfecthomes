@@ -124,33 +124,22 @@ export async function addProperty(propertyData: Omit<Property, '_id' | 'createdA
 }
 
 // Update property (Protected)
-export async function updateProperty(id: string, updates: Partial<Property>): Promise<Property | null> {
-  try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-
-    const res = await fetch(`/api/properties/${id}`, {
-      method: 'PATCH',
-      headers,
-      credentials: 'include',
-      body: JSON.stringify(updates),
-    });
-
-    if (res.ok) {
-      const updated = await res.json();
-      const list = getStoredProperties().map((p) => (p._id === id || p.id === id ? { ...p, ...updates } : p));
-      saveStoredProperties(list);
-      return updated;
-    } else if (res.status === 401 || res.status === 403) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Unauthorized');
-    }
-  } catch (err) {
-    // update failure is surfaced to the caller via return null
+export async function updateProperty(id: string, updates: Partial<Property>): Promise<Property> {
+  const res = await fetch(`/api/properties/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Failed to save property (HTTP ${res.status}).`);
   }
 
-  const list = getStoredProperties().map((p) => (p._id === id || p.id === id ? { ...p, ...updates } : p));
+  const updated: Property = await res.json();
+  const list = getStoredProperties().map((p) => (p._id === id || p.id === id ? updated : p));
   saveStoredProperties(list);
-  return list.find((p) => p._id === id || p.id === id) || null;
+  return updated;
 }
 
 // Delete property (Protected). Throws on failure; local cache is only updated after the server confirms.

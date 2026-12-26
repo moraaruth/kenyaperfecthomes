@@ -144,7 +144,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
     try {
       const updated = await updateProperty(propId, { status: nextStatus });
-      if (updated && onPropertyUpdated) onPropertyUpdated(updated);
+      onPropertyUpdated?.(updated);
       showNotice(`Status updated to "${nextStatus}" for "${property.title}"`);
     } catch (err) {
       alert('Failed to update status.');
@@ -157,7 +157,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
     try {
       const updated = await updateProperty(propId, { featured: !property.featured });
-      if (updated && onPropertyUpdated) onPropertyUpdated(updated);
+      onPropertyUpdated?.(updated);
       showNotice(
         property.featured
           ? `Removed "${property.title}" from Featured showcase`

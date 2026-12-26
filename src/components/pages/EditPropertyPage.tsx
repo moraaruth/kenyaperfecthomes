@@ -96,7 +96,6 @@ export const EditPropertyPage: React.FC<EditPropertyPageProps> = ({
     try {
       const propId = property._id || property.id || '';
       const updated = await updateProperty(propId, updates);
-      if (!updated) throw new Error('Update returned null.');
       setSaved(true);
       onPropertyUpdated(updated);
       setTimeout(() => onCancel(), 1200);

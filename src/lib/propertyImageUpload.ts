@@ -35,12 +35,13 @@ export function getPropertyImagesError(images: unknown): string | undefined {
     const id = image?.publicId;
     const hash = image?.sourceHash;
     if (typeof url !== 'string') continue;
-    const isBlob = typeof id === 'string' && id.startsWith(BLOB_IMAGE_ID_PREFIX);
-    if ((isBlob && (ids.has(id) || urls.has(url) || sourceHashes.has(hash))) || urls.get(url) === true) {
+    const blobId = typeof id === 'string' && id.startsWith(BLOB_IMAGE_ID_PREFIX) ? id : undefined;
+    const isBlob = Boolean(blobId) || /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/property-images\//i.test(url);
+    if ((isBlob && ((blobId && ids.has(blobId)) || urls.has(url) || sourceHashes.has(hash))) || urls.get(url) === true) {
       return 'Remove duplicate uploaded photos before saving.';
     }
     if (isBlob) {
-      ids.add(id);
+      if (blobId) ids.add(blobId);
       if (typeof hash === 'string' && hash) sourceHashes.add(hash);
     }
     urls.set(url, isBlob);

@@ -412,6 +412,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const session = await resolveSession(getToken(req));
     if (!session || (session.role !== 'admin' && session.role !== 'agent')) return res.status(401).json({ error: 'Authentication required.' });
     if (!db) return res.status(503).json({ error: 'Database unavailable.' });
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).some((key) => key.startsWith('$') || key.startsWith('images.'))) {
+      return res.status(400).json({ error: 'Invalid property update. Provide photos as a complete list.' });
+    }
     const imagesError = getPropertyImagesError(req.body?.images);
     if (imagesError) return res.status(400).json({ error: imagesError });
     const updated = await Property.findByIdAndUpdate(propMatch[1], req.body, { new: true });
