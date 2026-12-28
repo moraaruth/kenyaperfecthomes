@@ -1,6 +1,18 @@
 export const MAX_PROPERTY_IMAGES = 50;
-export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+export const MEBIBYTE = 1024 * 1024;
+export const DEFAULT_MAX_IMAGE_BYTES = 100 * MEBIBYTE;
 export const MAX_FILES_PER_BATCH = 10;
+
+export function getMaxImageBytes(config: string | undefined): number {
+  if (!config) return DEFAULT_MAX_IMAGE_BYTES;
+  const bytes = Number(config) * MEBIBYTE;
+  if (!/^[1-9]\d*$/.test(config) || !Number.isSafeInteger(bytes)) {
+    throw new Error('PROPERTY_IMAGE_MAX_MB must be a positive whole number.');
+  }
+  return bytes;
+}
+
+export const CLOUDINARY_IMAGE_FORMATS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp'] as const;
 
 export const SUPPORTED_FORMATS: Readonly<Record<string, string>> = {
   jpg: 'image/jpeg',

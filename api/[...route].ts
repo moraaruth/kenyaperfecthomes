@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { getPropertyImagesError } from '../src/lib/propertyImageUpload.js';
+import { CLOUDINARY_IMAGE_FORMATS, getMaxImageBytes, getPropertyImagesError, MEBIBYTE } from '../src/lib/propertyImageUpload.js';
 
 const PASSWORDLESS_ADMIN_EMAILS = new Set(['mnjosiah@gmail.com', 'iammoraaruth@gmail.com']);
 const isPasswordlessAdminEmail = (email: string) => PASSWORDLESS_ADMIN_EMAILS.has(email.trim().toLowerCase());
@@ -505,15 +505,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ success: true, message: 'If an account exists, a reset request has been recorded.' });
   }
 
-  // ── POST /api/upload — Cloudinary signed upload token ────────────────────
-  // Returns a short-lived signature so the browser can upload directly to
-  // Cloudinary. Image bytes never pass through this Vercel function.
-  if (path === '/api/upload' && method === 'POST') {
+  // Only metadata passes through this function; the browser sends photo bytes to Cloudinary.
+  if ((path === '/api/upload' && (method === 'GET' || method === 'POST')) ||
+      (path === '/api/upload/complete' && method === 'POST')) {
     const session = await resolveSession(getToken(req));
     if (!session) return res.status(401).json({ error: 'Authentication required.' });
     if (session.role !== 'admin' && session.role !== 'agent') {
       return res.status(403).json({ error: 'Property management access required.' });
     }
+
+    let maxBytes: number;
+    try {
+      maxBytes = getMaxImageBytes(process.env.PROPERTY_IMAGE_MAX_MB?.trim());
+    } catch (err) {
+      console.error('[Cloudinary upload] Invalid maximum:', err instanceof Error ? err.message : 'Unknown error');
+      return res.status(503).json({ error: 'Photo uploads are unavailable. Try again later.' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    if (method === 'GET') return res.status(200).json({ maxBytes });
 
     const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
     const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
@@ -524,19 +533,57 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(503).json({ error: 'Photo uploads are unavailable. Try again later.' });
     }
 
-    const rawFolder: unknown = req.body?.folder;
-    const folder = typeof rawFolder === 'string' && /^property-images\/(new|[a-f0-9]{24})$/.test(rawFolder)
-      ? rawFolder
-      : 'property-images/new';
+    const { folder, uploadId, bytes, format } = req.body ?? {};
+    if (typeof folder !== 'string' || !/^property-images\/(new|[a-f0-9]{24})$/.test(folder) ||
+        typeof uploadId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(uploadId)) {
+      return res.status(400).json({ error: 'Invalid photo upload destination.' });
+    }
+    const assetName = `${session.uid}-${uploadId}`;
+    const publicId = `${folder}/${assetName}`;
+    const maxSizeError = `The photo exceeds the ${maxBytes / MEBIBYTE} MB upload limit.`;
+    const isAllowedFormat = (value: unknown) => CLOUDINARY_IMAGE_FORMATS.some((allowed) => allowed === value);
+    const cloudinary = await getCloudinary();
 
-    const timestamp = Math.floor(Date.now() / 1000);
-    const paramsToSign = `folder=${folder}&timestamp=${timestamp}`;
-    const signature = crypto
-      .createHash('sha1')
-      .update(paramsToSign + apiSecret)
-      .digest('hex');
+    if (path === '/api/upload/complete') {
+      try {
+        const asset = await cloudinary.api.resource(publicId, { resource_type: 'image', type: 'upload', timeout: 15_000 });
+        if (asset.public_id !== publicId || asset.resource_type !== 'image' ||
+            typeof asset.secure_url !== 'string' || !asset.secure_url.startsWith('https://') ||
+            !Number.isSafeInteger(asset.bytes) || asset.bytes <= 0) {
+          console.error('[Cloudinary upload] Unexpected asset metadata:', publicId);
+          return res.status(502).json({ error: 'Could not verify the uploaded photo. Retry to verify it again.' });
+        }
+        if (!isAllowedFormat(asset.format) || asset.bytes > maxBytes) {
+          const destroyOptions = { resource_type: 'image', timeout: 15_000 };
+          const result = await cloudinary.uploader.destroy(publicId, destroyOptions);
+          if (result.result !== 'ok' && result.result !== 'not found') throw new Error('Rejected asset could not be removed.');
+          return asset.bytes > maxBytes
+            ? res.status(413).json({ error: maxSizeError })
+            : res.status(415).json({ error: 'Cloudinary detected an unsupported photo format.' });
+        }
+        return res.status(200).json({
+          publicId, secureUrl: asset.secure_url, resourceType: 'image', format: asset.format,
+          bytes: asset.bytes, width: asset.width, height: asset.height,
+        });
+      } catch (err) {
+        console.error('[Cloudinary upload] Asset verification or cleanup failed:', publicId, err instanceof Error ? err.name : 'Provider error');
+        return res.status(502).json({ error: 'Could not verify the uploaded photo. Retry to verify it again.' });
+      }
+    }
 
-    return res.status(200).json({ signature, timestamp, cloudName, apiKey, folder });
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) return res.status(400).json({ error: 'Invalid photo size.' });
+    if (bytes > maxBytes) return res.status(413).json({ error: maxSizeError });
+    if (!isAllowedFormat(format)) return res.status(415).json({ error: 'Unsupported photo format.' });
+
+    const params = {
+      allowed_formats: CLOUDINARY_IMAGE_FORMATS.join(','),
+      folder,
+      overwrite: 'false',
+      public_id: assetName,
+      timestamp: Math.floor(Date.now() / 1000),
+    };
+    const signature = cloudinary.utils.api_sign_request(params, apiSecret);
+    return res.status(200).json({ signature, cloudName, apiKey, params });
   }
 
   // ── DELETE /api/images/:publicId ─────────────────────────────────────────

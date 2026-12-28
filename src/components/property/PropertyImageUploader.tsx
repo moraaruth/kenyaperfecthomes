@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { PropertyImage } from '../../types';
-import { MAX_IMAGE_BYTES, MAX_PROPERTY_IMAGES, MAX_FILES_PER_BATCH } from '../../lib/propertyImageUpload';
-import { getImageFileError, uploadPropertyImage } from '../../lib/uploadPropertyImage';
+import { MEBIBYTE, MAX_PROPERTY_IMAGES, MAX_FILES_PER_BATCH } from '../../lib/propertyImageUpload';
+import { fetchPhotoUploadLimit, getImageFileError, uploadPropertyImage } from '../../lib/uploadPropertyImage';
 import {
   Upload,
   Camera,
@@ -66,7 +66,10 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 }) => {
   const [uploadQueue, setUploadQueue] = useState<UploadItem[]>([]);
   const [uploadedCount, setUploadedCount] = useState(0);
+  const [maxBytes, setMaxBytes] = useState<number>();
+  const [limitError, setLimitError] = useState<string>();
   const batchActive = useRef(false);
+  const activeTransfer = useRef<AbortController | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   // Image srcs that failed to load; those slots render the fallback via state, not DOM mutation
   const [failedSrcs, setFailedSrcs] = useState<Record<string, boolean>>({});
@@ -78,8 +81,15 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
   const objectUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    let active = true;
+    fetchPhotoUploadLimit().then(
+      (limit) => { if (active) setMaxBytes(limit); },
+      (err: Error) => { if (active) setLimitError(err.message); },
+    );
     const urls = objectUrlsRef.current;
     return () => {
+      active = false;
+      activeTransfer.current?.abort();
       for (const url of urls) URL.revokeObjectURL(url);
       urls.clear();
     };
@@ -99,13 +109,14 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     onChange(reindexed);
   };
 
-  const uploadSingleFile = async (item: UploadItem) => {
+  const uploadSingleFile = async (item: UploadItem, limit: number | undefined, signal: AbortSignal) => {
     setUploadQueue((prev) =>
       prev.map((i) => i.id === item.id ? { ...i, status: 'uploading', progress: 0, errorMessage: undefined } : i)
     );
 
     try {
       const digest = await crypto.subtle.digest('SHA-256', await item.file.arrayBuffer());
+      signal.throwIfAborted();
       const sourceHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
       if (imagesRef.current.some((img) => img.sourceHash === sourceHash)) {
         throw new Error('This photo is already in the gallery.');
@@ -113,7 +124,8 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
       const uploaded = await uploadPropertyImage(item.file, item.id, propertyId, (progress) => {
         setUploadQueue((prev) => prev.map((i) => i.id === item.id ? { ...i, progress } : i));
-      });
+      }, limit, signal);
+      if (signal.aborted) return false;
 
       setUploadQueue((prev) =>
         prev.map((i) =>
@@ -124,6 +136,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
       updateImagesList([...imagesRef.current, { ...uploaded, sourceHash }]);
       return true;
     } catch (err) {
+      if (signal.aborted) return false;
       const errorMessage = err instanceof Error ? err.message : 'Upload failed. Check the file format or your connection.';
       setUploadQueue((prev) =>
         prev.map((i) =>
@@ -136,17 +149,21 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     }
   };
 
-  const uploadBatch = async (items: UploadItem[]) => {
+  const uploadBatch = async (items: UploadItem[], limit = maxBytes) => {
+    const transfer = new AbortController();
+    activeTransfer.current = transfer;
     batchActive.current = true;
     setUploadedCount(0);
     onUploadingChange(true);
     const completedIds = new Set<string>();
     try {
       for (const item of items) {
-        if (await uploadSingleFile(item)) completedIds.add(item.id);
+        if (transfer.signal.aborted) break;
+        if (await uploadSingleFile(item, limit, transfer.signal)) completedIds.add(item.id);
       }
     } finally {
       batchActive.current = false;
+      activeTransfer.current = null;
       onUploadingChange(false);
       setUploadedCount(completedIds.size);
       setUploadQueue((prev) => prev.filter((item) => !completedIds.has(item.id)));
@@ -156,7 +173,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     }
   };
 
-  const handleFiles = (fileList: FileList | null) => {
+  const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     if (batchActive.current) {
       alert('Wait for the current photo batch to finish before adding more.');
@@ -171,10 +188,24 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
     }
 
     const files = Array.from(fileList);
+    let limit = maxBytes;
+    if (limit === undefined) {
+      batchActive.current = true;
+      try {
+        limit = await fetchPhotoUploadLimit();
+        setMaxBytes(limit);
+        setLimitError(undefined);
+      } catch (err) {
+        setLimitError(err instanceof Error ? err.message : 'Could not load the photo upload limit.');
+        return;
+      } finally {
+        batchActive.current = false;
+      }
+    }
     const newItems: UploadItem[] = [];
 
     for (const file of files) {
-      const error = getImageFileError(file);
+      const error = getImageFileError(file, limit);
       if (error) {
         alert(error);
         continue;
@@ -191,7 +222,7 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
 
     if (newItems.length === 0) return;
     setUploadQueue((prev) => [...prev, ...newItems]);
-    void uploadBatch(newItems);
+    void uploadBatch(newItems, limit);
   };
 
   const retryUpload = (item: UploadItem) => {
@@ -325,13 +356,16 @@ export const PropertyImageUploader: React.FC<PropertyImageUploaderProps> = ({
               JPG / PNG / WEBP
             </span>
             <span className="bg-white px-2.5 py-1 rounded-md border border-neutral-200">
-              Up to {MAX_IMAGE_BYTES / 1024 / 1024}MB per photo
+              {maxBytes === undefined ? 'Checking photo size limit' : `Up to ${maxBytes / MEBIBYTE} MB per photo`}
             </span>
             <span className="bg-white px-2.5 py-1 rounded-md border border-neutral-200">
               Up to {MAX_FILES_PER_BATCH} photos per batch
             </span>
           </div>
 
+          {limitError && maxBytes === undefined && (
+            <p role="alert" className="text-xs text-red-700">{limitError}</p>
+          )}
           {uploadedCount > 0 && (
             <p role="status" className="flex items-center gap-1 text-xs font-semibold text-emerald-700">
               <CheckCircle2 className="w-3.5 h-3.5" />

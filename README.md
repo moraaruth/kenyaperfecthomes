@@ -21,37 +21,36 @@ View your app in AI Studio..: https://ai.studio/apps/5842f4f7-0298-4fb1-9cdb-032
 
 ### Property image uploads
 
-Connect a **public** Vercel Blob store to the project with its read-write token
-enabled for Production and any Preview/Development environments that need
-uploads. Keep `BLOB_READ_WRITE_TOKEN` server-side; for `npm run dev`, put it in
-`.env` and restart the API. Use Node.js 22 or newer. Vercel installs dependencies
-with `npm ci` using `package-lock.json`.
-
 Active admins and agents can select up to 10 photos per batch, 50 per listing,
-and 25 MB per photo. JPEG, PNG, WebP, GIF, AVIF and BMP upload as-is; HEIC/HEIF
-is converted to JPEG and SVG to PNG in the browser for public delivery. The
-browser sends a JSON token request to `/api/upload`, then sends the image bytes
-directly to Blob. Failed photos can be retried independently. Add or save the
-property to persist the uploaded photo URLs and metadata in MongoDB.
+and 100 MiB per photo by default. Set the server-side `PROPERTY_IMAGE_MAX_MB`
+to a positive whole number (MiB) in Vercel for each environment or in `.env`
+for local development. Redeploy or restart the local API after changing it.
+Your Cloudinary product environment must allow images of that size; check its
+image upload limit (not its video/raw limit) and image dimension/pixel limits.
+The app setting cannot override Cloudinary limits.
+
+JPEG, PNG, WebP, GIF, AVIF and BMP upload as-is; HEIC/HEIF is converted to JPEG
+in the browser. The browser sends file metadata to `/api/upload` for a signed
+request and uploads directly to Cloudinary, in sequential 10 MiB parts for
+larger photos. Vercel's 4.5 MB request limit and the local API proxy don't
+apply to these file bytes. Keep the existing `CLOUDINARY_*` variables set;
+no hosting changes or new storage service are needed.
+
+After transfer, `/api/upload/complete` checks the stored image's type and
+byte size using Cloudinary's Admin API. This uses one resource lookup per
+verification and is subject to the Cloudinary account's Admin API rate limit.
+Rejected completed assets are deleted. Interrupted transfers are never added
+to the listing; retry starts a new Cloudinary transfer for the same asset ID
+with overwrite disabled. Partial chunks are managed by Cloudinary; the app
+doesn't hold them or have a provider cancellation endpoint. A completed
+photo is added to the form only after verification; save the listing to keep
+it in MongoDB. Existing image URLs and deletion behavior are unchanged.
 
 If an upload reports an expired or missing session (`401`), sign in again on
 the same site and retry. A permissions error (`403`) means the signed-in account
 needs the admin or agent role. Service outages (`503`) are not sign-in errors.
 
-Existing Cloudinary, local and legacy image URLs are unchanged. Keep the
-`CLOUDINARY_*` settings if legacy Cloudinary asset deletion is in use.
-Removing a Blob photo from a gallery removes its listing reference when saved,
-not the underlying file. Unpublished or unreferenced Blob files can be
-reviewed in the Blob dashboard; confirm they are not referenced before deletion.
 For a `503` from `/api/upload`, check the response body and the Vercel function
-logs for that Request ID:
-
-- `Photo uploads are unavailable. Try again later.`: check `[Blob upload]`.
-  If the token is missing, connect the public Blob store to the project with
-  `BLOB_READ_WRITE_TOKEN` enabled for Production, then redeploy. A local
-  `.env` file does not configure Vercel Production.
-- `Database unavailable.`: check `[Blob upload]` and `[MongoDB]`. Verify
-  Production has `MONGODB_URI` and that the deployment can reach MongoDB.
-
-After redeploying, sign in as an admin or agent and verify that a photo larger
-than 4.5 MB uploads and still appears after saving and reloading the listing.
+logs for `[Cloudinary upload]`. A `502` from `/api/upload/complete` means the
+app couldn't verify the stored asset or clean up a rejected upload; check
+the Cloudinary credentials, Admin API quota and logged asset ID.
